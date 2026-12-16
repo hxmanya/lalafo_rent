@@ -2,6 +2,12 @@
 
 <!-- Новые записи добавлять сюда, сверху. Шаблон — log/README.md -->
 
+### 16.12 21:20 — объявления и брони в базе
+- Сделано: объявления, закрытые даты и брони хранятся в PostgreSQL и переживают перезапуск Render. mvn test 17/17.
+- Файлы: backend/ (entity/, repository/, persistence/, StayService)
+- Нужно от других: API не менялось. Render подключён как Public Git Repository — после пуша в main нужно жать Manual Deploy.
+
+
 ### 16.12 20:37 — кабинеты гостя и хозяина
 - Сделано: один аккаунт на всё. Бронь только со входом (имя/телефон из аккаунта), GET /api/me/bookings. Хозяин = кто добавил объявление: POST/GET /api/host/listings, GET /api/host/bookings; /api/host/** только для своих объявлений (403 для чужих). 14 демо-объявлений у демо-хозяина host@demo.lalafo. mvn test 16/16.
 - Файлы: backend/
