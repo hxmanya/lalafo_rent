@@ -2,6 +2,11 @@
 
 <!-- Новые записи добавлять сюда, сверху. Шаблон — log/README.md -->
 
+### 16.12 20:05 — деплой бэка на Render
+- Сделано: бэк задеплоен с PostgreSQL на Render, /api/health отвечает, регистрация и вход работают.
+- Нужно от других: Аману — API_BASE = https://lalafo-backend.onrender.com (бесплатный Render засыпает через 15 мин: перед демо открыть /api/health).
+
+
 ### 16.12 19:35 — авторизация в main
 - Сделано: /api/auth/register, /api/auth/login (email или телефон), /api/auth/me (Bearer JWT). Старое API открыто без входа. mvn test 13/13.
 - База: без DB_URL — временная H2 в памяти (аккаунты стираются при перезапуске). Для постоянной — PostgreSQL на Render: DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET.
