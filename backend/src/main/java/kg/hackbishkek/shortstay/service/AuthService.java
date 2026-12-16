@@ -100,6 +100,16 @@ public class AuthService {
         return createResponse(user, token);
     }
 
+    /** Данные текущего пользователя по id из токена (для /api/auth/me). */
+    public AuthResponse me(Long userId) {
+        UserEntity user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Пользователь не найден"
+                ));
+        return createResponse(user, null);
+    }
+
     private AuthResponse createResponse(UserEntity user, String token) {
         return new AuthResponse(
                 token,
