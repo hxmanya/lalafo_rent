@@ -9,7 +9,11 @@ import kg.hackbishkek.shortstay.model.Listing;
 import kg.hackbishkek.shortstay.model.ListingCard;
 import kg.hackbishkek.shortstay.model.PricesRequest;
 import kg.hackbishkek.shortstay.model.Quote;
+import kg.hackbishkek.shortstay.dto.AuthResponse;
+import kg.hackbishkek.shortstay.model.NewListingRequest;
+import kg.hackbishkek.shortstay.service.AuthService;
 import kg.hackbishkek.shortstay.service.StayService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.CrossOrigin;
@@ -31,6 +35,10 @@ import java.util.Map;
 /**
  * REST API. Даты — YYYY-MM-DD. Выезд (checkOut / to) не включается: это утро после последней ночи.
  * CrossOrigin("*") — чтобы фронт с другого домена мог ходить на API (для демо).
+ *
+ * Без входа: /health и /listings/** (смотреть объявления).
+ * С входом (заголовок Authorization: Bearer <token>): брони, «мои брони», кабинет хозяина.
+ * Один аккаунт на всё: хозяином становишься, когда добавляешь своё объявление.
  */
 @RestController
 @RequestMapping("/api")
@@ -38,9 +46,11 @@ import java.util.Map;
 public class StayController {
 
     private final StayService service;
+    private final AuthService authService;
 
-    public StayController(StayService service) {
+    public StayController(StayService service, AuthService authService) {
         this.service = service;
+        this.authService = authService;
     }
 
     @GetMapping("/health")
@@ -90,66 +100,97 @@ public class StayController {
         return service.quote(id, checkIn, checkOut);
     }
 
-    /** Заявка на бронь. Ответ: бронь со статусом PENDING и expiresAt (до когда хозяин должен ответить). */
+    // ---------------- Гость (нужен вход) ----------------
+
+    /**
+     * Заявка на бронь от вошедшего гостя. guestName / guestPhone можно не слать — возьмём из аккаунта.
+     * Ответ: бронь со статусом PENDING и expiresAt (до когда хозяин должен ответить).
+     */
     @PostMapping("/bookings")
     @ResponseStatus(HttpStatus.CREATED)
-    public Booking createBooking(@RequestBody BookingRequest request) {
-        return service.createBooking(request);
+    public Booking createBooking(@AuthenticationPrincipal Long userId, @RequestBody BookingRequest request) {
+        AuthResponse me = authService.me(userId);
+        return service.createBooking(request, userId, me.name(), me.phone());
     }
 
-    /** Статус заявки для гостя. Адрес и телефон хозяина — только когда CONFIRMED. */
+    /** Мои заявки как гостя (новые сверху). */
+    @GetMapping("/me/bookings")
+    public List<BookingView> myBookings(@AuthenticationPrincipal Long userId) {
+        return service.myBookings(userId);
+    }
+
+    /** Статус заявки: видит гость этой заявки или хозяин объявления. Адрес и телефон хозяина — только когда CONFIRMED. */
     @GetMapping("/bookings/{code}")
-    public BookingView booking(@PathVariable String code) {
-        return service.view(code);
+    public BookingView booking(@AuthenticationPrincipal Long userId, @PathVariable String code) {
+        return service.view(code, userId);
     }
 
     /** Похожие свободные квартиры на те же даты (для DECLINED / EXPIRED). */
     @GetMapping("/bookings/{code}/similar")
-    public List<ListingCard> similar(@PathVariable String code,
+    public List<ListingCard> similar(@AuthenticationPrincipal Long userId, @PathVariable String code,
                                      @RequestParam(defaultValue = "6") int limit) {
-        return service.similar(code, Math.min(Math.max(limit, 1), 12));
+        return service.similar(code, userId, Math.min(Math.max(limit, 1), 12));
     }
 
     @PostMapping("/bookings/{code}/cancel")
-    public Booking cancel(@PathVariable String code) {
-        return service.cancelByGuest(code);
+    public Booking cancel(@AuthenticationPrincipal Long userId, @PathVariable String code) {
+        return service.cancelByGuest(code, userId);
     }
 
-    // ---------------- Хозяин ----------------
-    // TODO (Муслима/Айпери): закрыть эти эндпоинты ключом хозяина (заголовок X-Host-Key)
+    // ---------------- Хозяин (нужен вход, только свои объявления) ----------------
+
+    /** Добавить объявление: кто добавил, тот и хозяин. */
+    @PostMapping("/host/listings")
+    @ResponseStatus(HttpStatus.CREATED)
+    public Listing createListing(@AuthenticationPrincipal Long userId, @RequestBody NewListingRequest request) {
+        AuthResponse me = authService.me(userId);
+        return service.createListing(userId, me.name(), me.phone(), request);
+    }
+
+    /** Мои объявления. */
+    @GetMapping("/host/listings")
+    public List<Listing> myListings(@AuthenticationPrincipal Long userId) {
+        return service.myListings(userId);
+    }
+
+    /** Все заявки на мои объявления (новые сверху). */
+    @GetMapping("/host/bookings")
+    public List<Booking> hostBookings(@AuthenticationPrincipal Long userId) {
+        return service.hostBookings(userId);
+    }
 
     @GetMapping("/host/listings/{id}/bookings")
-    public List<Booking> hostBookings(@PathVariable long id) {
-        return service.bookingsFor(id);
+    public List<Booking> hostListingBookings(@AuthenticationPrincipal Long userId, @PathVariable long id) {
+        return service.bookingsFor(id, userId);
     }
 
     @PostMapping("/host/bookings/{code}/confirm")
-    public Booking confirm(@PathVariable String code) {
-        return service.confirm(code);
+    public Booking confirm(@AuthenticationPrincipal Long userId, @PathVariable String code) {
+        return service.confirm(code, userId);
     }
 
     @PostMapping("/host/bookings/{code}/decline")
-    public Booking decline(@PathVariable String code) {
-        return service.decline(code);
+    public Booking decline(@AuthenticationPrincipal Long userId, @PathVariable String code) {
+        return service.decline(code, userId);
     }
 
     /** Закрыть ночи [from, to) — бронь пришла не через Lalafo. */
     @PostMapping("/host/listings/{id}/block")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void block(@PathVariable long id, @RequestBody BlockRequest request) {
-        service.block(id, request.from(), request.to());
+    public void block(@AuthenticationPrincipal Long userId, @PathVariable long id, @RequestBody BlockRequest request) {
+        service.block(id, userId, request.from(), request.to());
     }
 
     @DeleteMapping("/host/listings/{id}/block")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void unblock(@PathVariable long id,
+    public void unblock(@AuthenticationPrincipal Long userId, @PathVariable long id,
                         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        service.unblock(id, from, to);
+        service.unblock(id, userId, from, to);
     }
 
     @PutMapping("/host/listings/{id}/prices")
-    public Listing prices(@PathVariable long id, @RequestBody PricesRequest request) {
-        return service.updatePrices(id, request.weekdayPrice(), request.weekendPrice());
+    public Listing prices(@AuthenticationPrincipal Long userId, @PathVariable long id, @RequestBody PricesRequest request) {
+        return service.updatePrices(id, userId, request.weekdayPrice(), request.weekendPrice());
     }
 }

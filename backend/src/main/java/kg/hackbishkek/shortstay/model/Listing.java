@@ -20,6 +20,11 @@ public record Listing(
         int walkMinutes,
         String hostName,
         List<String> photos,
-        List<String> amenities
+        List<String> amenities,
+        Long ownerId               // аккаунт хозяина (null — ещё не назначен)
 ) {
+    public Listing withOwner(Long newOwnerId) {
+        return new Listing(id, title, district, rooms, maxGuests, weekdayPrice, weekendPrice, docsForAccounting,
+                workspace, distanceKm, walkMinutes, hostName, photos, amenities, newOwnerId);
+    }
 }

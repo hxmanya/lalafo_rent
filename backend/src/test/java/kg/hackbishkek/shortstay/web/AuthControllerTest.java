@@ -26,6 +26,11 @@ class AuthControllerTest {
         return UUID.randomUUID().toString().substring(0, 8);
     }
 
+    /** Случайный кыргызский номер: 0700XXXXXX. */
+    static String phone() {
+        return "0700" + String.format("%06d", (int) (Math.random() * 1_000_000));
+    }
+
     private String registerBody(String email, String phone, String password) {
         return """
                 {"name":"Гость","email":"%s","phone":"%s","password":"%s"}
@@ -42,7 +47,7 @@ class AuthControllerTest {
     void registerThenLoginByEmailAndPhoneThenMe() throws Exception {
         String u = uniq();
         String email = "guest" + u + "@example.com";
-        String phone = "000" + u;
+        String phone = phone();
 
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content(registerBody(email, phone, "secret123")))
@@ -70,10 +75,10 @@ class AuthControllerTest {
         String u = uniq();
         String email = "dup" + u + "@example.com";
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
-                        .content(registerBody(email, "111" + u, "secret123")))
+                        .content(registerBody(email, phone(), "secret123")))
                 .andExpect(status().isCreated());
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
-                        .content(registerBody(email, "222" + u, "secret123")))
+                        .content(registerBody(email, phone(), "secret123")))
                 .andExpect(status().isConflict());
     }
 
@@ -82,7 +87,7 @@ class AuthControllerTest {
         String u = uniq();
         String email = "wp" + u + "@example.com";
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
-                        .content(registerBody(email, "333" + u, "secret123")))
+                        .content(registerBody(email, phone(), "secret123")))
                 .andExpect(status().isCreated());
         mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content(loginBody(email, "wrong-pass")))
@@ -92,7 +97,7 @@ class AuthControllerTest {
     @Test
     void shortPasswordIs400WithMessage() throws Exception {
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
-                        .content(registerBody("short" + uniq() + "@example.com", "444" + uniq(), "123")))
+                        .content(registerBody("short" + uniq() + "@example.com", phone(), "123")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Пароль должен содержать от 8 до 72 символов"));
     }

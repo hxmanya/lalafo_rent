@@ -36,7 +36,8 @@ public class AuthService {
     @Transactional
     public AuthResponse register(RegisterRequest request) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
-        String phone = request.phone().trim();
+        // Телефон в одном виде (+996XXXXXXXXX): по нему же потом вход и бронь
+        String phone = StayService.normalizePhone(request.phone());
 
         if (userRepository.existsByEmailIgnoreCase(email)) {
             throw new ResponseStatusException(
@@ -78,7 +79,13 @@ public class AuthService {
                                     "Неверный email или пароль"
                             ));
         } else {
-            user = userRepository.findByPhone(identifier)
+            String phone;
+            try {
+                phone = StayService.normalizePhone(identifier);
+            } catch (ResponseStatusException e) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Неверный email или пароль");
+            }
+            user = userRepository.findByPhone(phone)
                     .orElseThrow(() ->
                             new ResponseStatusException(
                                     HttpStatus.UNAUTHORIZED,
@@ -108,6 +115,32 @@ public class AuthService {
                         "Пользователь не найден"
                 ));
         return createResponse(user, null);
+    }
+
+    /**
+     * Демо-хозяин для 14 готовых объявлений: создаётся при старте, если его ещё нет.
+     * Пароль — из настроек (DEMO_HOST_PASSWORD), в коде его нет.
+     */
+    @Transactional
+    public Long ensureDemoHost(String email, String phone, String password) {
+        String normEmail = email.trim().toLowerCase(Locale.ROOT);
+        String normPhone = StayService.normalizePhone(phone);
+        return userRepository.findByEmailIgnoreCase(normEmail)
+                .map(u -> {
+                    // пароль поменяли в настройках Render — обновим
+                    if (!passwordEncoder.matches(password, u.getPasswordHash())) {
+                        u.setPasswordHash(passwordEncoder.encode(password));
+                    }
+                    return u.getId();
+                })
+                .orElseGet(() -> {
+                    UserEntity u = UserEntity.create();
+                    u.setName("Демо-хозяин");
+                    u.setEmail(normEmail);
+                    u.setPhone(normPhone);
+                    u.setPasswordHash(passwordEncoder.encode(password));
+                    return userRepository.save(u).getId();
+                });
     }
 
     private AuthResponse createResponse(UserEntity user, String token) {
