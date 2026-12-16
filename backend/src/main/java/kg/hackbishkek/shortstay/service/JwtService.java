@@ -3,7 +3,6 @@ package kg.hackbishkek.shortstay.service;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +27,18 @@ public class JwtService {
             log.warn("JWT_SECRET не задан — использую случайный ключ. На Render задайте JWT_SECRET.");
             this.secretKey = Jwts.SIG.HS256.key().build();
         } else {
-            this.secretKey = Keys.hmacShaKeyFor(Decoders.BASE64.decode(secret));
+            // Любая строка (кнопка Generate на Render, base64 или нет) → SHA-256 → 32 байта.
+            // Так неверный формат ключа не уронит сервер при старте.
+            this.secretKey = Keys.hmacShaKeyFor(sha256(secret.trim()));
+        }
+    }
+
+    private static byte[] sha256(String value) {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
