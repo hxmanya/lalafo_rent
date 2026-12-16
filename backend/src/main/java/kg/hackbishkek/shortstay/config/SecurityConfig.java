@@ -2,6 +2,7 @@ package kg.hackbishkek.shortstay.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -13,8 +14,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 /**
  * Без этого класса Spring Security закрыл бы паролем ВСЕ эндпоинты (и сломал бы фронт).
- * Сейчас: всё API открыто как раньше, вход нужен только для /api/auth/me.
- * Новые закрытые эндпоинты добавлять в authenticated() ниже.
+ * Открыто всем: /api/health, просмотр объявлений, регистрация и вход.
+ * Нужен вход: брони, «мои брони», кабинет хозяина, /api/auth/me.
  */
 @Configuration
 public class SecurityConfig {
@@ -28,7 +29,8 @@ public class SecurityConfig {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/me").authenticated()
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()   // CORS preflight
+                        .requestMatchers("/api/auth/me", "/api/me/**", "/api/bookings/**", "/api/host/**").authenticated()
                         .anyRequest().permitAll())
                 .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);

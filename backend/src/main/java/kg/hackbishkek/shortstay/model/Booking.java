@@ -21,10 +21,11 @@ public record Booking(
         int totalPrice,
         BookingStatus status,
         Instant createdAt,
-        Instant expiresAt
+        Instant expiresAt,
+        Long guestUserId          // аккаунт гостя, который отправил заявку
 ) {
     public Booking withStatus(BookingStatus newStatus) {
         return new Booking(id, listingId, checkIn, checkOut, nights, guests, guestName, guestPhone,
-                comment, needDocs, totalPrice, newStatus, createdAt, expiresAt);
+                comment, needDocs, totalPrice, newStatus, createdAt, expiresAt, guestUserId);
     }
 }

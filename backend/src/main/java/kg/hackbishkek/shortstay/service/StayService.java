@@ -133,20 +133,28 @@ public class StayService {
     // Гость: заявка и её статус
     // =====================================================================
 
-    public synchronized Booking createBooking(BookingRequest r) {
+    /**
+     * Заявка от вошедшего гостя. Имя и телефон берутся из заявки, а если их нет — из аккаунта
+     * (accountName / accountPhone). Своё же объявление бронировать нельзя.
+     */
+    public synchronized Booking createBooking(BookingRequest r, long guestUserId,
+                                              String accountName, String accountPhone) {
         expireOverdue();
         Listing l = listing(r.listingId());
+        if (Long.valueOf(guestUserId).equals(l.ownerId())) {
+            throw bad("Это ваше объявление — бронировать его не нужно");
+        }
         validateStay(r.checkIn(), r.checkOut());
 
         int guests = r.guests() == null ? 1 : r.guests();
         if (guests < 1 || guests > l.maxGuests()) {
             throw bad("Гостей: от 1 до " + l.maxGuests());
         }
-        String name = clean(r.guestName());
+        String name = clean(r.guestName() == null || r.guestName().isBlank() ? accountName : r.guestName());
         if (name.length() < 2 || name.length() > 60) {
             throw bad("Укажите имя (2–60 символов)");
         }
-        String phone = normalizePhone(r.guestPhone());
+        String phone = normalizePhone(r.guestPhone() == null || r.guestPhone().isBlank() ? accountPhone : r.guestPhone());
         String comment = clean(r.comment());
         if (comment.length() > 300) {
             throw bad("Комментарий до 300 символов");
@@ -166,16 +174,34 @@ public class StayService {
         Instant now = Instant.now();
         Booking b = new Booking(newCode(), l.id(), r.checkIn(), r.checkOut(), q.nights(), guests,
                 name, phone, comment, Boolean.TRUE.equals(r.needDocs()), q.total(),
-                BookingStatus.PENDING, now, now.plus(ttl));
+                BookingStatus.PENDING, now, now.plus(ttl), guestUserId);
         bookings.put(b.id(), b);
         notifier.newBooking(b, l);
         return b;
     }
 
-    public synchronized BookingView view(String bookingId) {
+    /** Статус заявки. Видит только гость этой заявки или хозяин объявления. */
+    public synchronized BookingView view(String bookingId, long userId) {
         expireOverdue();
         Booking b = booking(bookingId);
         Listing l = listing(b.listingId());
+        if (!isGuest(b, userId) && !isOwner(l, userId)) {
+            throw forbidden("Это не ваша заявка");
+        }
+        return toView(b, l);
+    }
+
+    /** Мои заявки как гостя, новые сверху. */
+    public synchronized List<BookingView> myBookings(long userId) {
+        expireOverdue();
+        return bookings.values().stream()
+                .filter(b -> isGuest(b, userId))
+                .sorted(Comparator.comparing(Booking::createdAt).reversed())
+                .map(b -> toView(b, listings.get(b.listingId())))
+                .toList();
+    }
+
+    private BookingView toView(Booking b, Listing l) {
         boolean confirmed = b.status() == BookingStatus.CONFIRMED;
         long secondsLeft = b.status() == BookingStatus.PENDING
                 ? Math.max(0, Duration.between(Instant.now(), b.expiresAt()).getSeconds()) : 0;
@@ -186,9 +212,9 @@ public class StayService {
     }
 
     /** Похожие свободные варианты на те же даты — когда хозяин отклонил или не ответил. */
-    public synchronized List<ListingCard> similar(String bookingId, int limit) {
+    public synchronized List<ListingCard> similar(String bookingId, long userId, int limit) {
         expireOverdue();
-        Booking b = booking(bookingId);
+        Booking b = guestBooking(bookingId, userId);
         Listing original = listing(b.listingId());
         return search(b.checkIn(), b.checkOut(), b.guests(), b.needDocs() ? true : null,
                 null, null, null, true, null).stream()
@@ -198,9 +224,9 @@ public class StayService {
                 .toList();
     }
 
-    public synchronized Booking cancelByGuest(String bookingId) {
+    public synchronized Booking cancelByGuest(String bookingId, long userId) {
         expireOverdue();
-        Booking b = booking(bookingId);
+        Booking b = guestBooking(bookingId, userId);
         if (b.status() != BookingStatus.PENDING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Отменить можно только заявку, которая ждёт ответа");
         }
@@ -213,26 +239,87 @@ public class StayService {
     // Хозяин
     // =====================================================================
 
-    public synchronized List<Booking> bookingsFor(long listingId) {
+    /** Новое объявление: кто добавил, тот и хозяин. */
+    public synchronized Listing createListing(long ownerId, String ownerName, String ownerPhone,
+                                              kg.hackbishkek.shortstay.model.NewListingRequest r) {
+        String title = clean(r.title());
+        if (title.length() < 5 || title.length() > 120) throw bad("Название: от 5 до 120 символов");
+        String district = clean(r.district());
+        if (district.isEmpty() || district.length() > 60) throw bad("Укажите район");
+        int rooms = r.rooms() == null ? 1 : r.rooms();
+        int maxGuests = r.maxGuests() == null ? 2 : r.maxGuests();
+        if (rooms < 1 || rooms > 10) throw bad("Комнат: от 1 до 10");
+        if (maxGuests < 1 || maxGuests > 20) throw bad("Гостей: от 1 до 20");
+        int wd = r.weekdayPrice() == null ? 0 : r.weekdayPrice();
+        int we = r.weekendPrice() == null ? wd : r.weekendPrice();
+        checkPrices(wd, we);
+        String address = clean(r.address());
+        if (address.length() < 5 || address.length() > 200) throw bad("Укажите адрес (его увидит только гость после подтверждения)");
+        String phone = normalizePhone(r.hostPhone() == null || r.hostPhone().isBlank() ? ownerPhone : r.hostPhone());
+        boolean docs = Boolean.TRUE.equals(r.docsForAccounting());
+        boolean workspace = Boolean.TRUE.equals(r.workspace());
+        List<String> photos = r.photos() == null ? List.of() : r.photos().stream()
+                .filter(u -> u != null && u.startsWith("https://")).limit(10).toList();
+        List<String> amenities = new ArrayList<>();
+        if (r.amenities() != null) r.amenities().stream().map(StayService::clean)
+                .filter(a -> !a.isEmpty() && a.length() <= 40).limit(20).forEach(amenities::add);
+        if (workspace && !amenities.contains("Рабочий стол и стул")) amenities.add("Рабочий стол и стул");
+        if (docs && !amenities.contains("Чек и акт для бухгалтерии")) amenities.add("Чек и акт для бухгалтерии");
+        double km = r.distanceKm() == null ? 0 : Math.max(0, r.distanceKm());
+        int walk = r.walkMinutes() == null ? 0 : Math.max(0, r.walkMinutes());
+
+        long id = listings.keySet().stream().mapToLong(Long::longValue).max().orElse(0) + 1;
+        Listing l = new Listing(id, title, district, rooms, maxGuests, wd, we, docs, workspace, km, walk,
+                clean(ownerName), photos, List.copyOf(amenities), ownerId);
+        listings.put(id, l);
+        addresses.put(id, address);
+        hostPhones.put(id, phone);
+        hostBlocked.put(id, new HashSet<>());
+        return l;
+    }
+
+    /** Мои объявления как хозяина. */
+    public synchronized List<Listing> myListings(long ownerId) {
+        return listings.values().stream().filter(l -> isOwner(l, ownerId)).toList();
+    }
+
+    /** Все заявки на мои объявления, новые сверху. */
+    public synchronized List<Booking> hostBookings(long ownerId) {
         expireOverdue();
-        listing(listingId);
+        return bookings.values().stream()
+                .filter(b -> isOwner(listings.get(b.listingId()), ownerId))
+                .sorted(Comparator.comparing(Booking::createdAt).reversed())
+                .toList();
+    }
+
+    /** Демо: 14 готовых объявлений отдаём демо-хозяину (у кого ещё нет хозяина). */
+    public synchronized void assignSeedOwner(long ownerId) {
+        for (Listing l : List.copyOf(listings.values())) {
+            if (l.ownerId() == null) listings.put(l.id(), l.withOwner(ownerId));
+        }
+    }
+
+    public synchronized List<Booking> bookingsFor(long listingId, long ownerId) {
+        expireOverdue();
+        ownListing(listingId, ownerId);
         return bookings.values().stream()
                 .filter(b -> b.listingId() == listingId)
                 .sorted(Comparator.comparing(Booking::createdAt).reversed())
                 .toList();
     }
 
-    public synchronized Booking confirm(String bookingId) {
-        return decide(bookingId, BookingStatus.CONFIRMED);
+    public synchronized Booking confirm(String bookingId, long ownerId) {
+        return decide(bookingId, ownerId, BookingStatus.CONFIRMED);
     }
 
-    public synchronized Booking decline(String bookingId) {
-        return decide(bookingId, BookingStatus.DECLINED);
+    public synchronized Booking decline(String bookingId, long ownerId) {
+        return decide(bookingId, ownerId, BookingStatus.DECLINED);
     }
 
-    private Booking decide(String bookingId, BookingStatus newStatus) {
+    private Booking decide(String bookingId, long ownerId, BookingStatus newStatus) {
         expireOverdue();
         Booking b = booking(bookingId);
+        ownListing(b.listingId(), ownerId);
         if (b.status() == BookingStatus.EXPIRED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявка уже истекла — даты освобождены");
         }
@@ -243,8 +330,8 @@ public class StayService {
     }
 
     /** Хозяин закрывает ночи [from, to) — бронь пришла по телефону/WhatsApp. */
-    public synchronized void block(long listingId, LocalDate from, LocalDate to) {
-        listing(listingId);
+    public synchronized void block(long listingId, long ownerId, LocalDate from, LocalDate to) {
+        ownListing(listingId, ownerId);
         validateRange(from, to);
         Set<LocalDate> set = hostBlocked.get(listingId);
         for (LocalDate d = from; d.isBefore(to); d = d.plusDays(1)) {
@@ -253,8 +340,8 @@ public class StayService {
     }
 
     /** Хозяин открывает ночи [from, to). Ночи под активными заявками остаются занятыми. */
-    public synchronized void unblock(long listingId, LocalDate from, LocalDate to) {
-        listing(listingId);
+    public synchronized void unblock(long listingId, long ownerId, LocalDate from, LocalDate to) {
+        ownListing(listingId, ownerId);
         validateRange(from, to);
         Set<LocalDate> set = hostBlocked.get(listingId);
         for (LocalDate d = from; d.isBefore(to); d = d.plusDays(1)) {
@@ -262,16 +349,14 @@ public class StayService {
         }
     }
 
-    public synchronized Listing updatePrices(long listingId, Integer weekday, Integer weekend) {
-        Listing l = listing(listingId);
+    public synchronized Listing updatePrices(long listingId, long ownerId, Integer weekday, Integer weekend) {
+        Listing l = ownListing(listingId, ownerId);
         int wd = weekday == null ? l.weekdayPrice() : weekday;
         int we = weekend == null ? l.weekendPrice() : weekend;
-        if (wd < 300 || wd > 100_000 || we < 300 || we > 100_000) {
-            throw bad("Цена должна быть от 300 до 100 000 сом");
-        }
+        checkPrices(wd, we);
         Listing updated = new Listing(l.id(), l.title(), l.district(), l.rooms(), l.maxGuests(), wd, we,
                 l.docsForAccounting(), l.workspace(), l.distanceKm(), l.walkMinutes(), l.hostName(),
-                l.photos(), l.amenities());
+                l.photos(), l.amenities(), l.ownerId());
         listings.put(l.id(), updated);
         return updated;
     }
@@ -343,6 +428,42 @@ public class StayService {
         return b;
     }
 
+    private static boolean isOwner(Listing l, long userId) {
+        return l != null && Long.valueOf(userId).equals(l.ownerId());
+    }
+
+    private static boolean isGuest(Booking b, long userId) {
+        return Long.valueOf(userId).equals(b.guestUserId());
+    }
+
+    /** Объявление, если оно моё; иначе 403. */
+    private Listing ownListing(long listingId, long ownerId) {
+        Listing l = listing(listingId);
+        if (!isOwner(l, ownerId)) {
+            throw forbidden("Это не ваше объявление");
+        }
+        return l;
+    }
+
+    /** Заявка, если её отправил я; иначе 403. */
+    private Booking guestBooking(String bookingId, long userId) {
+        Booking b = booking(bookingId);
+        if (!isGuest(b, userId)) {
+            throw forbidden("Это не ваша заявка");
+        }
+        return b;
+    }
+
+    private static void checkPrices(int wd, int we) {
+        if (wd < 300 || wd > 100_000 || we < 300 || we > 100_000) {
+            throw bad("Цена должна быть от 300 до 100 000 сом");
+        }
+    }
+
+    private static ResponseStatusException forbidden(String message) {
+        return new ResponseStatusException(HttpStatus.FORBIDDEN, message);
+    }
+
     private Booking save(Booking b) {
         bookings.put(b.id(), b);
         return b;
@@ -377,7 +498,7 @@ public class StayService {
     }
 
     /** Принимает 0700123456, 700123456, +996 700 123 456 → +996700123456. */
-    static String normalizePhone(String raw) {
+    public static String normalizePhone(String raw) {
         String digits = raw == null ? "" : raw.replaceAll("\\D", "");
         if (digits.startsWith("996")) digits = digits.substring(3);
         if (digits.startsWith("0")) digits = digits.substring(1);
@@ -449,7 +570,7 @@ public class StayService {
         if (workspace) amenities.add("Рабочий стол и стул");
         if (docs) amenities.add("Чек и акт для бухгалтерии");
         listings.put(id, new Listing(id, title, district, rooms, maxGuests, weekday, weekend, docs, workspace,
-                km, walk, host, photos, List.copyOf(amenities)));
+                km, walk, host, photos, List.copyOf(amenities), null));
         addresses.put(id, address);
         hostPhones.put(id, hostPhone);
         hostBlocked.put(id, new HashSet<>());
