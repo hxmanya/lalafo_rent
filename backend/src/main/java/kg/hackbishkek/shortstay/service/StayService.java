@@ -8,6 +8,8 @@ import kg.hackbishkek.shortstay.model.CalendarDay;
 import kg.hackbishkek.shortstay.model.Listing;
 import kg.hackbishkek.shortstay.model.ListingCard;
 import kg.hackbishkek.shortstay.model.Quote;
+import kg.hackbishkek.shortstay.persistence.StayStore;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -30,7 +32,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Вся логика MVP. Данные в памяти (после перезапуска сбрасываются) — для демо достаточно.
+ * Вся логика MVP. Объявления и брони хранятся в базе (StayStore): при старте загружаются в память,
+ * каждое изменение сразу записывается в базу. Поэтому после перезапуска сервера ничего не теряется.
  *
  * Ночь занята, если хозяин закрыл её сам ИЛИ на неё есть активная заявка (PENDING / CONFIRMED).
  * Поэтому при отклонении, истечении или отмене даты освобождаются автоматически.
@@ -55,12 +58,37 @@ public class StayService {
     private final Map<Long, Set<LocalDate>> hostBlocked = new HashMap<>();
     private final Map<String, Booking> bookings = new LinkedHashMap<>();
 
+    private final StayStore store;
+
     /** ttl-minutes = сколько ждём ответа хозяина. В демо ставим 2, в описании продукта — 60. */
+    @Autowired
     public StayService(BookingNotifier notifier,
-                       @Value("${app.booking.ttl-minutes:60}") long ttlMinutes) {
+                       @Value("${app.booking.ttl-minutes:60}") long ttlMinutes,
+                       StayStore store) {
         this.notifier = notifier;
         this.ttl = Duration.ofMinutes(ttlMinutes);
-        seed();
+        this.store = store;
+        List<StayStore.StoredListing> saved = store.loadListings();
+        if (saved.isEmpty()) {
+            seed();               // первая загрузка: 14 демо-квартир
+            listings.keySet().forEach(this::persistListing);
+        } else {
+            for (StayStore.StoredListing sl : saved) {
+                long id = sl.listing().id();
+                listings.put(id, sl.listing());
+                addresses.put(id, sl.address());
+                hostPhones.put(id, sl.hostPhone());
+                hostBlocked.put(id, new HashSet<>(sl.blockedNights()));
+            }
+        }
+        for (Booking b : store.loadBookings()) {
+            bookings.put(b.id(), b);
+        }
+    }
+
+    /** Для юнит-тестов: без базы. */
+    public StayService(BookingNotifier notifier, long ttlMinutes) {
+        this(notifier, ttlMinutes, StayStore.NONE);
     }
 
     // =====================================================================
@@ -175,7 +203,7 @@ public class StayService {
         Booking b = new Booking(newCode(), l.id(), r.checkIn(), r.checkOut(), q.nights(), guests,
                 name, phone, comment, Boolean.TRUE.equals(r.needDocs()), q.total(),
                 BookingStatus.PENDING, now, now.plus(ttl), guestUserId);
-        bookings.put(b.id(), b);
+        save(b);
         notifier.newBooking(b, l);
         return b;
     }
@@ -275,6 +303,7 @@ public class StayService {
         addresses.put(id, address);
         hostPhones.put(id, phone);
         hostBlocked.put(id, new HashSet<>());
+        persistListing(id);
         return l;
     }
 
@@ -295,7 +324,10 @@ public class StayService {
     /** Демо: 14 готовых объявлений отдаём демо-хозяину (у кого ещё нет хозяина). */
     public synchronized void assignSeedOwner(long ownerId) {
         for (Listing l : List.copyOf(listings.values())) {
-            if (l.ownerId() == null) listings.put(l.id(), l.withOwner(ownerId));
+            if (l.ownerId() == null) {
+                listings.put(l.id(), l.withOwner(ownerId));
+                persistListing(l.id());
+            }
         }
     }
 
@@ -337,6 +369,7 @@ public class StayService {
         for (LocalDate d = from; d.isBefore(to); d = d.plusDays(1)) {
             set.add(d);
         }
+        persistListing(listingId);
     }
 
     /** Хозяин открывает ночи [from, to). Ночи под активными заявками остаются занятыми. */
@@ -347,6 +380,7 @@ public class StayService {
         for (LocalDate d = from; d.isBefore(to); d = d.plusDays(1)) {
             set.remove(d);
         }
+        persistListing(listingId);
     }
 
     public synchronized Listing updatePrices(long listingId, long ownerId, Integer weekday, Integer weekend) {
@@ -358,6 +392,7 @@ public class StayService {
                 l.docsForAccounting(), l.workspace(), l.distanceKm(), l.walkMinutes(), l.hostName(),
                 l.photos(), l.amenities(), l.ownerId());
         listings.put(l.id(), updated);
+        persistListing(l.id());
         return updated;
     }
 
@@ -466,7 +501,12 @@ public class StayService {
 
     private Booking save(Booking b) {
         bookings.put(b.id(), b);
+        store.saveBooking(b);
         return b;
+    }
+
+    private void persistListing(long id) {
+        store.saveListing(listings.get(id), addresses.get(id), hostPhones.get(id), hostBlocked.get(id));
     }
 
     private String newCode() {
