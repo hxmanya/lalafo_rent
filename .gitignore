@@ -1,0 +1,42 @@
+# Секреты — НИКОГДА не коммитить
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials*.json
+
+# Локальные метки Claude Code
+.claude/settings.local.json
+
+# Java / Maven
+backend/target/
+*.class
+*.jar
+!**/.mvn/wrapper/maven-wrapper.jar
+*.log
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Node (если появится)
+node_modules/
+dist/
+
+# IDE и ОС
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Сырые данные интервью (персональные данные) — только обезличенное в research/
+research/raw/
+*.m4a
+*.mp3
+*.ogg
